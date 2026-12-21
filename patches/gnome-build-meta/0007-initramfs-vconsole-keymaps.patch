@@ -1,0 +1,48 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's initramfs ships systemd-vconsole-setup and all keymaps.
+Subject: initramfs: include systemd-vconsole-setup and keymaps for non-US LUKS unlock
+
+30-systemd already ships loadkeys and systemd-vconsole-setup.service, but
+omits /usr/lib/systemd/systemd-vconsole-setup itself, does not enable the
+service in sysinit.target.wants, and only copies the US QWERTY keymap.
+Ship the binary, wire the unit into sysinit.target.wants, and include all
+keymaps under /usr/share/keymaps so vconsole.keymap= applies at the
+early-boot LUKS prompt on non-US keyboard layouts.
+
+diff --git a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+index 7a1141f..8f22c91 100644
+--- a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
++++ b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+@@ -34,6 +34,7 @@ FILES=(
+     /usr/lib/systemd/systemd-integritysetup
+     /usr/lib/systemd/systemd-cryptsetup
+     /usr/lib/systemd/systemd-shutdown
++    /usr/lib/systemd/systemd-vconsole-setup
+     /usr/lib/nvpcr/cryptsetup.nvpcr
+     /usr/lib/nvpcr/hardware.nvpcr
+     /usr/lib/nvpcr/login.nvpcr
+@@ -144,6 +145,7 @@ UNITS+=(
+     sysinit.target.wants/systemd-tmpfiles-setup-dev.service
+     sysinit.target.wants/systemd-tmpfiles-setup.service
+     systemd-vconsole-setup.service
++    sysinit.target.wants/systemd-vconsole-setup.service
+     systemd-volatile-root.service
+     systemd-tpm2-setup-early.service
+     sysinit.target.wants/systemd-tpm2-setup-early.service
+@@ -164,13 +166,9 @@ install() {
+ 
+     install_file /usr/lib/*/cryptsetup/libcryptsetup-token-systemd-tpm2.so
+ 
+-    install_file /usr/share/keymaps/i386/qwerty/us.map.gz
+-    install_file /usr/share/keymaps/i386/include/qwerty-layout.inc
+-    install_file /usr/share/keymaps/i386/include/compose.inc
+-    install_file /usr/share/keymaps/i386/include/linux-with-alt-and-altgr.inc
+-    install_file /usr/share/keymaps/i386/include/linux-keys-bare.inc
+-    install_file /usr/share/keymaps/include/compose.latin1
+-    install_file /usr/share/keymaps/i386/include/euro1.map.gz
++    while IFS= read -r -d '' f; do
++        install_file "${f}"
++    done < <(find /usr/share/keymaps -not -type d -print0)
+ 
+     ln -s initrd.target "${root}${system}/default.target"
+     ln -s reboot.target "${root}${system}/ctrl-alt-del.target"

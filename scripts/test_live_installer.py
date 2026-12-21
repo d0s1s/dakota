@@ -34,6 +34,7 @@ def load(path: str):
 
 
 disks = load("files/live-iso/installer/disks.py")
+keymap = load("files/live-iso/installer/keymap.py")
 origin = load("files/live-iso/installer/origin.py")
 cleanup = load("files/live-iso/installer/cleanup.py")
 icon = load("files/live-iso/installer/icon.py")
@@ -905,6 +906,61 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(sum(1 for argument in command if argument == "-smbios"), 1)
         # The ISO stays the boot device.
         self.assertIn("virtio-blk-pci,drive=iso,bootindex=1", command)
+
+
+class KeymapTests(unittest.TestCase):
+    SAMPLE_MODEL_MAP = """# consolelayout xlayout xmodel xvariant xoptions bcp47
+sg ch pc105 de_nodeadkeys terminate:ctrl_alt_bksp de-CH
+uk gb pc105 - terminate:ctrl_alt_bksp en-GB
+la-latin1 latam pc105 - terminate:ctrl_alt_bksp es-419
+us us pc105+inet - terminate:ctrl_alt_bksp en-US
+de de pc105 - terminate:ctrl_alt_bksp de-DE
+"""
+
+    def test_active_xkb_source_prefers_mru_and_skips_non_xkb(self) -> None:
+        sources = [("xkb", "us"), ("xkb", "es")]
+        mru = [("ibus", "anthy"), ("xkb", "es")]
+        self.assertEqual(keymap.active_xkb_source(sources, mru), ("es", ""))
+        self.assertEqual(keymap.active_xkb_source([("xkb", "us+intl")]), ("us", "intl"))
+        self.assertEqual(keymap.active_xkb_source([("ibus", "hangul")]), ("", ""))
+
+    def test_xkb_to_vconsole_maps_layouts_and_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_map = root / "kbd-model-map"
+            model_map.write_text(self.SAMPLE_MODEL_MAP, encoding="utf-8")
+            keymaps_dir = root / "keymaps" / "i386" / "qwerty"
+            keymaps_dir.mkdir(parents=True)
+            (keymaps_dir / "es.map.gz").write_bytes(b"")
+
+            self.assertEqual(keymap.xkb_to_vconsole("gb", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "uk")
+            self.assertEqual(keymap.xkb_to_vconsole("latam", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "la-latin1")
+            self.assertEqual(keymap.xkb_to_vconsole("ch", "de_nodeadkeys", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "sg")
+            # Variant without an explicit row falls back to the base layout row.
+            self.assertEqual(keymap.xkb_to_vconsole("de", "nodeadkeys", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "de")
+            # Layouts missing from kbd-model-map still resolve when present on disk.
+            self.assertEqual(keymap.xkb_to_vconsole("es", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "es")
+            # Unsafe characters are rejected.
+            self.assertEqual(keymap.xkb_to_vconsole("es; rm -rf /", kbd_model_map=str(model_map), keymaps_dir=str(root / "keymaps")), "")
+
+    def test_vconsole_conf_and_boot_kargs_are_updated_idempotently(self) -> None:
+        self.assertEqual(
+            keymap.vconsole_conf_text("uk", "gb", "extd"),
+            "KEYMAP=uk\nXKBLAYOUT=gb\nXKBVARIANT=extd\n",
+        )
+        kargs = ["rw", "rhgb", "quiet", "vconsole.keymap=us"]
+        self.assertEqual(
+            keymap.apply_boot_keymap(kargs, "es"),
+            ["rw", "rhgb", "quiet", "vconsole.keymap=es"],
+        )
+        self.assertEqual(
+            keymap.apply_boot_keymap(kargs, "us"),
+            ["rw", "rhgb", "quiet"],
+        )
+        self.assertEqual(
+            keymap.apply_boot_keymap(kargs, ""),
+            ["rw", "rhgb", "quiet"],
+        )
 
 
 if __name__ == "__main__":

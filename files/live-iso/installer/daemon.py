@@ -36,6 +36,7 @@ import dbus.service
 from gi.repository import GLib
 
 import disks
+import keymap
 import origin
 import strength
 
@@ -150,6 +151,45 @@ def unblock(process):
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+
+
+def resolve_install_keymap(system_bus, xkb_layout='', xkb_variant=''):
+    """Apply the live keyboard layout via localed and return the vconsole keymap."""
+    layout = str(xkb_layout or '').strip()
+    variant = str(xkb_variant or '').strip()
+    if not layout:
+        try:
+            locale_obj = system_bus.get_object('org.freedesktop.locale1',
+                                               '/org/freedesktop/locale1')
+            props = dbus.Interface(locale_obj, 'org.freedesktop.DBus.Properties')
+            layout = str(props.Get('org.freedesktop.locale1', 'X11Layout')).split(',')[0].strip()
+            variant = str(props.Get('org.freedesktop.locale1', 'X11Variant')).split(',')[0].strip()
+            existing = str(props.Get('org.freedesktop.locale1', 'VConsoleKeymap')).strip()
+            if existing and not layout:
+                return existing
+        except dbus.DBusException:
+            pass
+    if not layout:
+        return ''
+    console_map = keymap.xkb_to_vconsole(layout, variant)
+    try:
+        locale_obj = system_bus.get_object('org.freedesktop.locale1',
+                                           '/org/freedesktop/locale1')
+        locale_iface = dbus.Interface(locale_obj, 'org.freedesktop.locale1')
+        locale_iface.SetX11Keyboard(layout, '', variant, '', True, False)
+    except dbus.DBusException as e:
+        log(f'could not update localed keyboard ({layout}): {e}')
+        conf = keymap.vconsole_conf_text(console_map, layout, variant)
+        if conf:
+            with open('/etc/vconsole.conf', 'w', encoding='utf-8') as f:
+                f.write(conf)
+    if os.path.exists('/etc/vconsole.conf'):
+        with open('/etc/vconsole.conf', encoding='utf-8') as f:
+            for line in f:
+                k, sep, v = line.strip().partition('=')
+                if sep and k == 'KEYMAP' and v.strip('"\''):
+                    return v.strip('"\'')
+    return console_map
 
 
 def os_release():
@@ -427,6 +467,8 @@ class Installer(dbus.service.Object):
         self._key = ''
         self._unlock = ''
         self._passphrase = ''
+        self._xkb_layout = ''
+        self._xkb_variant = ''
         self._mok_queued = False
         self._message = ''  # the error of a failed install, or a warning
         self._handing_over = False
@@ -591,6 +633,8 @@ class Installer(dbus.service.Object):
             self._unlock = unlock
             # In memory only, and only until the disk has it.
             self._passphrase = passphrase if unlock == UNLOCK_PASSPHRASE else ''
+            self._xkb_layout = str(options.get('xkb-layout', ''))
+            self._xkb_variant = str(options.get('xkb-variant', ''))
             self._mok_queued = want_sb and not key_enrolled()
             self._save()
         how = {UNLOCK_TPM: 'encrypted, unlocked by the TPM',
@@ -885,6 +929,9 @@ class Installer(dbus.service.Object):
             # what a disk that normally unlocks by itself asks for after a
             # firmware update.
             kargs.append(UNLOCK_WAITS)
+        console_keymap = resolve_install_keymap(
+            self._bus, self._xkb_layout, self._xkb_variant)
+        kargs = keymap.apply_boot_keymap(kargs, console_keymap)
         kargs.append(f'composefs.digest={digest}')
         os.makedirs(f'{WORK}/esp', exist_ok=True)
         run('mount', esp, f'{WORK}/esp')

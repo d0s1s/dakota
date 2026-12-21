@@ -12,6 +12,7 @@ import os
 import gettext
 import locale
 
+import keymap
 import qr
 import strength
 
@@ -122,6 +123,17 @@ class Installer:
         return [(str(name), str(ident), str(model), str(transport), int(size), bool(has_data), str(problem))
                 for name, ident, model, transport, size, has_data, problem in self._installer.GetDisks()]
 
+    @staticmethod
+    def _session_xkb():
+        source = Gio.SettingsSchemaSource.get_default()
+        if source is None or source.lookup('org.gnome.desktop.input-sources', True) is None:
+            return '', ''
+        settings = Gio.Settings.new('org.gnome.desktop.input-sources')
+        return keymap.active_xkb_source(
+            settings.get_value('sources').unpack(),
+            settings.get_value('mru-sources').unpack(),
+        )
+
     def install(self, name, ident):
         options = {'encrypt': dbus.Boolean(self.encrypt),
                    'secure-boot': dbus.Boolean(self.secure_boot)}
@@ -129,6 +141,11 @@ class Installer:
             options['unlock'] = dbus.String(self.unlock)
             if self.unlock == 'passphrase':
                 options['passphrase'] = dbus.String(self.passphrase)
+        layout, variant = self._session_xkb()
+        if layout:
+            options['xkb-layout'] = dbus.String(layout)
+            if variant:
+                options['xkb-variant'] = dbus.String(variant)
         self._installer.Install(name, ident, dbus.Dictionary(options, signature='sv'))
 
     def unlock_of_install(self):
